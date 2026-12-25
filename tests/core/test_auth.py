@@ -22,6 +22,7 @@ from robotsix_github_auth import (
 )
 from robotsix_github_auth._auth import (
     _build_app_jwt,
+    _mint_locks,
     _parse_retry_after,
     _resolve_installation_id,
     _resolve_installation_id_for_repo,
@@ -643,6 +644,34 @@ class TestMintInstallationToken:
         # The access_tokens endpoint was hit exactly once.
         mint_requests = [r for r in httpx_mock.get_requests() if "access_tokens" in str(r.url)]
         assert len(mint_requests) == 1
+
+    def test_mint_lock_evicted_after_mint(
+        self, app_id: str, private_key: str, httpx_mock: HTTPXMock
+    ) -> None:
+        """The per-key mint lock registry must not grow unboundedly.
+
+        After a mint completes, its per-key lock is released and the
+        entry evicted from ``_mint_locks``, so the registry stays bounded
+        by the number of concurrently active mints rather than the set of
+        distinct keys ever seen.
+        """
+        expires_at = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+        httpx_mock.add_response(
+            url="https://api.github.com/app/installations/42/access_tokens",
+            json={
+                "token": "ghs_evicted",
+                "expires_at": expires_at,
+                "permissions": {"contents": "read"},
+            },
+            status_code=201,
+        )
+
+        _mint_locks.clear()
+        key = ("42", ())
+        token = mint_installation_token(app_id, private_key, installation_id="42")
+        assert token.token == "ghs_evicted"
+        # The registry must hold no entry for this key after the mint.
+        assert key not in _mint_locks
 
     def test_stale_configured_id_is_overridden_by_resolution(
         self, app_id: str, private_key: str, httpx_mock: HTTPXMock

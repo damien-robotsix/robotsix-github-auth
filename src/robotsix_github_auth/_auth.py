@@ -76,6 +76,22 @@ def _acquire_mint_lock(key: _MintKey) -> threading.Lock:
     return lock
 
 
+def _release_mint_lock(key: _MintKey, lock: threading.Lock) -> None:
+    """Release a per-key mint lock and evict its registry entry.
+
+    A mint lock is only meaningful while a mint for *key* is in flight:
+    once the holder releases it, later requests for *key* are served from
+    ``_token_cache``, or a fresh lock is created if a new mint is needed.
+    Evicting here keeps ``_mint_locks`` bounded by the number of
+    concurrently active mints rather than the unbounded set of distinct
+    keys ever seen.  Threads that already hold a reference to the
+    released lock (waiting on it) are unaffected.
+    """
+    lock.release()
+    with _mint_locks_lock:
+        _mint_locks.pop(key, None)
+
+
 def _build_app_jwt(app_id: str, private_key: str) -> str:
     """Build a short-lived RS256 JWT for authenticating as a GitHub App."""
     now = int(time.time()) - _JWT_CLOCK_SKEW
@@ -465,7 +481,7 @@ def _mint_with_cache(
         _token_cache.put(resolved_id, scopes, token)
         return token
     finally:
-        mint_lock.release()
+        _release_mint_lock(key, mint_lock)
 
 
 def _resolve_token(
